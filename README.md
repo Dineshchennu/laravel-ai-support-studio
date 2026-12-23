@@ -1,13 +1,13 @@
 # AI Customer Support & Ticket Triage Studio
 
-An AI-powered customer support assistant and asynchronous ticket triage backend built with **Laravel 13**, **PHP 8.5**, **Laravel AI SDK**, **MySQL**, **Redis**, and **Docker**.
+An AI-powered customer support assistant and asynchronous ticket triage backend built with **Laravel 13**, **PHP 8.5**, **Laravel AI SDK**, **PostgreSQL 18**, **pgvector**, **Redis**, and **Docker**.
 
 ## Key Features
 
 - **Agentic Support Assistant (`SupportAgent`):** Autonomously decides when to query live database records or search company documentation before answering customer questions.
-- **Database Tool Calling (`LookupOrder`):** Executes real Eloquent queries against the MySQL `orders` table to fetch live order statuses, totals, and tracking numbers without LLM hallucinations.
-- **Vector RAG Pipeline (`SearchPolicies`):** Generates text embeddings via Google Gemini and performs cosine similarity search over store policies (returns, shipping, warranty) to ground AI answers in company rules.
-- **Persistent Conversation Memory:** Uses `RemembersConversations` to store and reload multi-turn chat history in MySQL (`agent_conversations`).
+- **Database Tool Calling (`LookupOrder`):** Executes real Eloquent queries against the PostgreSQL `orders` table to fetch live order statuses, totals, and tracking numbers without LLM hallucinations.
+- **Native `pgvector` RAG Pipeline (`SearchPolicies`):** Generates 768-dimensional text embeddings and uses PostgreSQL-native HNSW approximate-nearest-neighbor search over store policies (returns, shipping, warranty) to ground AI answers in company rules.
+- **Persistent Conversation Memory:** Uses `RemembersConversations` to store and reload multi-turn chat history in PostgreSQL (`agent_conversations`).
 - **Async Ticket Triage Queue (`TicketClassifier`):** Accepts incoming tickets via REST API (`202 Accepted`), dispatches background jobs to **Redis** (`TriageTicketJob` with automatic retries and backoff), and enforces **Structured JSON Outputs** to classify category, priority, sentiment, and summary.
 - **Split-Screen Demo Dashboard:** Interactive UI at `/` to test multi-turn agent chat and watch Redis workers classify queued tickets in real time.
 
@@ -15,7 +15,7 @@ An AI-powered customer support assistant and asynchronous ticket triage backend 
 
 - **Backend:** PHP 8.5, Laravel 13, Laravel AI SDK
 - **AI & Embeddings:** Google Gemini API (`gemini-3.5-flash-lite` & Gemini Embeddings)
-- **Database & Queue:** MySQL 8.4, Redis
+- **Database & Vector Search:** PostgreSQL 18 with `pgvector`, Redis
 - **Containerization:** Docker (Laravel Sail)
 
 ## Quick Start (Docker)
@@ -27,11 +27,16 @@ An AI-powered customer support assistant and asynchronous ticket triage backend 
    cp .env.example .env
    ```
 
-2. **Add your Gemini API key and port settings in `.env`:**
+2. **Add your Gemini API key and PostgreSQL settings in `.env`:**
    ```env
    GEMINI_API_KEY=your_gemini_api_key_here
    APP_PORT=8080
-   FORWARD_DB_PORT=3307
+   DB_CONNECTION=pgsql
+   DB_HOST=pgsql
+   DB_PORT=5432
+   DB_DATABASE=laravel
+   DB_USERNAME=sail
+   DB_PASSWORD=password
    QUEUE_CONNECTION=redis
    ```
 
@@ -43,7 +48,7 @@ An AI-powered customer support assistant and asynchronous ticket triage backend 
    ./vendor/bin/sail artisan migrate
    ```
 
-4. **Seed sample orders, a demo user, and store policy embeddings:**
+4. **Seed sample orders and a demo user:**
    ```bash
    ./vendor/bin/sail artisan tinker --execute="
    App\Models\User::firstOrCreate(['email' => 'rahul@example.com'], ['name' => 'Rahul', 'password' => bcrypt('password')]);
@@ -78,5 +83,17 @@ app/Ai/
 │   └── TicketClassifier.php   # Structured JSON output agent for ticket triage
 └── Tools/
     ├── LookupOrder.php        # Eloquent database tool for live order tracking
-    └── SearchPolicies.php     # Vector embedding cosine-similarity RAG tool
+    └── SearchPolicies.php     # Native pgvector HNSW similarity RAG tool
 ```
+
+## PostgreSQL 18 & Native `pgvector` HNSW Search
+
+The Docker setup uses the `pgvector/pgvector:pg18` image. The `policy_documents` migration enables the `vector` PostgreSQL extension and stores each policy embedding as a 768-dimensional vector:
+
+```php
+$table->vector('embedding', dimensions: 768)->index();
+```
+
+The `vector()->index()` column definition creates an HNSW index for fast approximate nearest-neighbor queries. `SearchPolicies` uses Laravel's native `whereVectorSimilarTo()` query builder method, sending vector similarity search to PostgreSQL instead of loading policy records and calculating cosine similarity in PHP.
+
+The search returns the closest policy documents above the configured similarity threshold (`0.45`) and limits the agent context to the top two matches.
